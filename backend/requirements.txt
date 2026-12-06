@@ -1,41 +1,31 @@
+# 40 AKB AI - Google Cloud Run (Python 3.11 recommended)
+--extra-index-url https://download.pytorch.org/whl/cpu
 
-# ============================================================
-# 40 AKB AI - GOOGLE CLOUD RUN REQUIREMENTS
-# ============================================================
-
-# FastAPI Core Runtime
-fastapi>=0.115.0
-uvicorn[standard]>=0.34.0
-pydantic>=2.10.0
+# FastAPI core
+fastapi>=0.115.0,<1
+uvicorn[standard]>=0.34.0,<1
+pydantic>=2.10.0,<3
 python-multipart>=0.0.18
 
-# Distributed Caching and API Key Management
+# Redis and Supabase pgvector
 redis>=5.0.0
-supabase>=2.10.0
+supabase>=2.10.0,<3
 
-# Vector Database
-chromadb>=0.6.3
+# Local multilingual MiniLM embeddings (CPU only)
+torch==2.6.0+cpu
+sentence-transformers>=3.4.1,<4
+transformers>=4.48.0,<5
+huggingface_hub>=0.30.0,<1
 
-# Remote Hugging Face Embeddings
-huggingface_hub>=0.30.0
-
-# Language Detection and Environment
+# Language detection and environment
 langdetect>=1.0.9
 python-dotenv>=1.0.1
 
-# PDF Processing and HTTP
+# PDF processing and HTTP
 pypdf>=5.0.0
 requests>=2.32.0
 typing-extensions>=4.12.0
 
-# AI Inference APIs
+# AI inference APIs
 groq>=1.5.0
 tavily-python>=0.5.0
-
-# ============================================================
-# DEPENDENCY OPTIMIZATION
-# ============================================================
-# torch, transformers and sentence-transformers are excluded.
-# Embeddings are generated remotely through Hugging Face.
-# No local embedding model is intentionally loaded.
-# ============================================================
