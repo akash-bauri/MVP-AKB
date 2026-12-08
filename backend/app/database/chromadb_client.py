@@ -1,39 +1,38 @@
-"""Supabase pgvector backend for the RAG knowledge base (legacy module name)."""
+"""Supabase pgvector backend for RAG (legacy module name)."""
 import os
 import logging
 import threading
 import time
-from typing import Any, Dict, List, Optional
-
-from supabase import create_client
+from typing import Any, Dict, List
 
 logger = logging.getLogger(__name__)
 EMBEDDING_MODEL_NAME = os.getenv('EMBEDDING_MODEL_NAME', 'sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2')
 EMBEDDING_DIMENSION = 384
-_lock = threading.RLock()
+_client_lock = threading.RLock()
+_model_lock = threading.RLock()
 _client = None
 _model = None
 
 
 def initialize_database() -> None:
-    """Configure the vector client without loading a model or indexing PDFs."""
+    """Defer external client and model initialization until needed."""
+    logger.info('RAG backend configured: Supabase pgvector; local embeddings loaded on demand.')
+
+
+def get_vector_client():
     global _client
-    with _lock:
+    with _client_lock:
         if _client is None:
+            from supabase import create_client
             url = os.getenv('VECTOR_SUPABASE_URL', '').strip()
             key = os.getenv('VECTOR_SUPABASE_SECRET_KEY', '').strip()
             if not url or not key:
                 raise RuntimeError('Vector Supabase credentials are missing.')
             _client = create_client(url, key)
-
-
-def get_vector_client():
-    initialize_database()
-    return _client
+        return _client
 
 
 def generate_embeddings(texts: List[str]) -> List[List[float]]:
-    """Generate document and query vectors with the same local model."""
     global _model
     if isinstance(texts, str):
         texts = [texts]
@@ -41,9 +40,10 @@ def generate_embeddings(texts: List[str]) -> List[List[float]]:
         return []
     if any(not isinstance(t, str) or not t.strip() for t in texts):
         raise ValueError('Embedding input must contain nonempty strings.')
-    with _lock:
+    with _model_lock:
         if _model is None:
             from sentence_transformers import SentenceTransformer
+            logger.info('Loading local embedding model: %s', EMBEDDING_MODEL_NAME)
             model = SentenceTransformer(EMBEDDING_MODEL_NAME, device='cpu')
             if model.get_sentence_embedding_dimension() != EMBEDDING_DIMENSION:
                 raise RuntimeError('Embedding model must produce 384 dimensions.')
@@ -52,7 +52,8 @@ def generate_embeddings(texts: List[str]) -> List[List[float]]:
 
 
 def upsert_documents(documents: List[Dict[str, Any]]) -> None:
-    """Store chunks with stable chunk_id, content, source and optional metadata."""
+    if not documents:
+        return
     client = get_vector_client()
     for start in range(0, len(documents), 32):
         batch = documents[start:start + 32]
@@ -62,8 +63,9 @@ def upsert_documents(documents: List[Dict[str, Any]]) -> None:
 
 
 def search_documents(question: str, match_count: int = 5, match_threshold: float = 0.3) -> List[Dict[str, Any]]:
+    client = get_vector_client()
     vector = generate_embeddings([question])[0]
-    response = get_vector_client().rpc('match_rag_documents', {'query_embedding': vector, 'match_count': match_count, 'match_threshold': match_threshold}).execute()
+    response = client.rpc('match_rag_documents', {'query_embedding': vector, 'match_count': match_count, 'match_threshold': match_threshold}).execute()
     return response.data or []
 
 
@@ -82,6 +84,7 @@ def check_database() -> Dict[str, Any]:
 
 def close_database() -> None:
     global _client, _model
-    with _lock:
+    with _client_lock:
         _client = None
+    with _model_lock:
         _model = None
