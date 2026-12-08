@@ -9,6 +9,9 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 import redis
+from redis.retry import Retry
+from redis.backoff import NoBackoff
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -51,78 +54,57 @@ def _timestamp() -> str:
 
 def _safe_log_error(operation: str) -> None:
     """Log a Redis failure without exposing credentials or connection URLs."""
-    logger.warning("Redis %s operation failed.", operation, exc_info=True)
+    logger.warning("Redis %s operation failed.", operation)
 
 
 # ============================================================
 # CONNECTION INITIALIZATION
 # ============================================================
 def connect() -> None:
-    """
-    Initialize and verify the Redis connection pool.
-
-    Safe to call more than once. If initialization fails, Redis caching
-    remains unavailable without intentionally crashing the application.
-    """
+    """Initialize optional caching without retrying failed connections."""
     global _redis_pool, _redis_client
-
-    if _redis_client is not None:
-        try:
-            _redis_client.ping()
-            return
-        except redis.RedisError:
-            logger.warning("Existing Redis connection failed; reconnecting.")
-            _close_connection()
-
     with _init_lock:
         if _redis_client is not None:
-            try:
-                _redis_client.ping()
-                return
-            except redis.RedisError:
-                _close_connection()
-
+            return
         pool = None
         client = None
-
         try:
+            url = REDIS_URL.strip()
+            if url.startswith("REDIS_URL="):
+                url = url[len("REDIS_URL="):].strip()
+            if len(url) >= 2 and url[0] == url[-1] and url[0] in ("'", '"'):
+                url = url[1:-1]
+            parsed = urlsplit(url)
+            if parsed.scheme not in ("redis", "rediss") or not parsed.hostname:
+                raise ValueError("Invalid Redis URL")
+            if parsed.password and (parsed.password == "NEW_TOKEN" or set(parsed.password) == {"*"}):
+                raise ValueError("Redis password is a placeholder")
             pool = redis.ConnectionPool.from_url(
-                REDIS_URL,
+                url,
                 socket_timeout=REDIS_SOCKET_TIMEOUT,
                 socket_connect_timeout=REDIS_CONNECT_TIMEOUT,
+                retry=Retry(NoBackoff(), 0),
+                retry_on_error=[],
                 decode_responses=True,
-                health_check_interval=30,
-                max_connections=int(
-                    os.getenv("REDIS_MAX_CONNECTIONS", "50")
-                ),
+                health_check_interval=0,
+                max_connections=int(os.getenv("REDIS_MAX_CONNECTIONS", "50")),
             )
-
             client = redis.Redis(connection_pool=pool)
             client.ping()
-
-            _redis_pool = pool
-            _redis_client = client
-
+            _redis_pool, _redis_client = pool, client
             logger.info("Redis connection initialized successfully.")
-
-        except Exception:
-            logger.warning(
-                "Redis is unavailable. Chat will continue without caching.",
-                exc_info=True,
-            )
-
+        except Exception as exc:
+            logger.warning("Redis unavailable (%s). Continuing without caching.", type(exc).__name__)
             if client is not None:
                 try:
                     client.close()
                 except Exception:
                     pass
-
             if pool is not None:
                 try:
                     pool.disconnect()
                 except Exception:
                     pass
-
             _redis_pool = None
             _redis_client = None
 
@@ -141,13 +123,13 @@ def _close_connection() -> None:
         try:
             old_client.close()
         except Exception:
-            logger.debug("Redis client cleanup failed.", exc_info=True)
+            logger.debug("Redis client cleanup failed.")
 
     if old_pool is not None:
         try:
             old_pool.disconnect()
         except Exception:
-            logger.debug("Redis pool cleanup failed.", exc_info=True)
+            logger.debug("Redis pool cleanup failed.")
 
 
 def close() -> None:
@@ -384,22 +366,10 @@ def health_check() -> Dict[str, Any]:
             connected = True
             message = "Redis connection is available."
 
-            # This is a bounded sample, not the total key count.
-            estimated_keys = 0
-            for _ in client.scan_iter(
-                match=f"{CACHE_NAMESPACE}:*",
-                count=100,
-            ):
-                estimated_keys += 1
-                if estimated_keys >= 1000:
-                    break
-
-        except Exception:
+        except Exception as exc:
+            connected = False
             message = "Redis connectivity check failed."
-            logger.warning(
-                "Redis health check failed.",
-                exc_info=True,
-            )
+            logger.warning("Redis health check failed (%s).", type(exc).__name__)
 
     return {
         "status": "healthy" if connected else "unhealthy",
